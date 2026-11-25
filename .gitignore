@@ -1,0 +1,7 @@
+build/
+bin/
+*.exe
+*.o
+*.obj
+*.a
+.system_generated/
