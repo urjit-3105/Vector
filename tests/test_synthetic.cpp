@@ -80,6 +80,9 @@ TEST_CASE(SyntheticEdgeCases) {
     // Case 3: Unit impulse at 0
     ASSERT_EQ(data[3 * dim + 0], 1.0f);
     ASSERT_EQ(data[3 * dim + 1], 0.0f);
+
+    // Dimension 0 must throw invalid_argument
+    ASSERT_THROW(gen.generate_edge_cases(0), std::invalid_argument);
 }
 
 } // namespace hnsw::test

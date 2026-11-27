@@ -6,8 +6,11 @@
 #include <vector>
 #include <unordered_map>
 #include <span>
+#include <filesystem>
 
 namespace hnsw {
+
+class IndexSerializer;
 
 class FlatIndex {
 public:
@@ -55,12 +58,18 @@ public:
     void reserve(size_t capacity);
     void clear() noexcept;
 
+    void save(const std::filesystem::path& path) const;
+    static FlatIndex load(const std::filesystem::path& path, SimdLevel simd = SimdLevel::Auto);
+
+    friend class IndexSerializer;
+
 private:
     size_t m_dimension{0};
     size_t m_stride{0};
     MetricType m_metric{MetricType::L2};
     SimdLevel m_simd{SimdLevel::Auto};
     DistanceKernel m_kernel{nullptr};
+    Batch4DistanceKernel m_batch4_kernel{nullptr};
 
     std::vector<float, AlignedAllocator<float, 64>> m_storage;
     std::vector<VectorId> m_ids;
