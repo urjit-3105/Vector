@@ -418,11 +418,11 @@ void HnswIndex::add(VectorId id, std::span<const float> vector) {
 }
 
 void HnswIndex::add_batch(std::span<const VectorId> ids, std::span<const float> flat_vectors) {
-    if (ids.empty()) {
-        return;
-    }
     if (flat_vectors.size() != ids.size() * m_dimension) {
         throw std::invalid_argument("Batch flat vectors buffer size does not match ids.size() * dimension");
+    }
+    if (ids.empty()) {
+        return;
     }
 
     reserve(m_nodes.size() + ids.size());

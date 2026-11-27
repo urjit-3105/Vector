@@ -1,6 +1,8 @@
 #include "hnsw/quantization.hpp"
 
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
 #include <immintrin.h>
+#endif
 #include <cmath>
 #include <cstring>
 #include <algorithm>
@@ -8,6 +10,7 @@
 
 namespace hnsw {
 
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
 namespace {
 
 // Mathematical formula: 8-lane horizontal sum across a 256-bit SIMD vector register
@@ -32,6 +35,7 @@ inline __m256i get_mask_avx2(size_t remainder) noexcept {
 }
 
 } // namespace
+#endif
 
 // =============================================================================
 // Quantization and Dequantization Kernels
@@ -93,6 +97,8 @@ void quantize_vector_scalar(
         dst[i] = static_cast<uint8_t>(clamped);
     }
 }
+
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
 
 void quantize_vector_avx2(
     const float* src,
@@ -1384,6 +1390,139 @@ float symmetric_cosine_distance_avx2(
     const float sim = std::clamp(dot / denom, -1.0f, 1.0f);
     return 1.0f - sim;
 }
+
+#else
+
+// Non-x86 fallback kernels forwarding directly to reference scalar kernels
+void quantize_vector_avx2(
+    const float* src,
+    uint8_t* dst,
+    size_t dim,
+    float& out_scale,
+    float& out_offset
+) noexcept {
+    quantize_vector_scalar(src, dst, dim, out_scale, out_offset);
+}
+
+void dequantize_vector_avx2(
+    const uint8_t* code,
+    float scale,
+    float offset,
+    size_t dim,
+    float* out_vec
+) noexcept {
+    dequantize_vector_scalar(code, scale, offset, dim, out_vec);
+}
+
+float asymmetric_l2_squared_avx2(
+    const float* query,
+    const uint8_t* code,
+    float scale,
+    float offset,
+    size_t dim
+) noexcept {
+    return asymmetric_l2_squared_scalar(query, code, scale, offset, dim);
+}
+
+float asymmetric_dot_product_avx2(
+    const float* query,
+    const uint8_t* code,
+    float scale,
+    float offset,
+    size_t dim
+) noexcept {
+    return asymmetric_dot_product_scalar(query, code, scale, offset, dim);
+}
+
+float asymmetric_dot_product_distance_avx2(
+    const float* query,
+    const uint8_t* code,
+    float scale,
+    float offset,
+    size_t dim
+) noexcept {
+    return asymmetric_dot_product_distance_scalar(query, code, scale, offset, dim);
+}
+
+float asymmetric_cosine_distance_avx2(
+    const float* query,
+    const uint8_t* code,
+    float scale,
+    float offset,
+    size_t dim
+) noexcept {
+    return asymmetric_cosine_distance_scalar(query, code, scale, offset, dim);
+}
+
+void asymmetric_l2_squared_1to4_avx2(
+    const float* query,
+    const uint8_t* c0, float s0, float o0,
+    const uint8_t* c1, float s1, float o1,
+    const uint8_t* c2, float s2, float o2,
+    const uint8_t* c3, float s3, float o3,
+    size_t dim,
+    float* distances
+) noexcept {
+    asymmetric_l2_squared_1to4_scalar(query, c0, s0, o0, c1, s1, o1, c2, s2, o2, c3, s3, o3, dim, distances);
+}
+
+void asymmetric_dot_product_distance_1to4_avx2(
+    const float* query,
+    const uint8_t* c0, float s0, float o0,
+    const uint8_t* c1, float s1, float o1,
+    const uint8_t* c2, float s2, float o2,
+    const uint8_t* c3, float s3, float o3,
+    size_t dim,
+    float* distances
+) noexcept {
+    asymmetric_dot_product_distance_1to4_scalar(query, c0, s0, o0, c1, s1, o1, c2, s2, o2, c3, s3, o3, dim, distances);
+}
+
+void asymmetric_cosine_distance_1to4_avx2(
+    const float* query,
+    const uint8_t* c0, float s0, float o0,
+    const uint8_t* c1, float s1, float o1,
+    const uint8_t* c2, float s2, float o2,
+    const uint8_t* c3, float s3, float o3,
+    size_t dim,
+    float* distances
+) noexcept {
+    asymmetric_cosine_distance_1to4_scalar(query, c0, s0, o0, c1, s1, o1, c2, s2, o2, c3, s3, o3, dim, distances);
+}
+
+float symmetric_l2_squared_avx2(
+    const uint8_t* code_a, float scale_a, float offset_a,
+    const uint8_t* code_b, float scale_b, float offset_b,
+    size_t dim
+) noexcept {
+    return symmetric_l2_squared_scalar(code_a, scale_a, offset_a, code_b, scale_b, offset_b, dim);
+}
+
+float symmetric_dot_product_avx2(
+    const uint8_t* code_a, float scale_a, float offset_a,
+    const uint8_t* code_b, float scale_b, float offset_b,
+    size_t dim
+) noexcept {
+    return symmetric_dot_product_scalar(code_a, scale_a, offset_a, code_b, scale_b, offset_b, dim);
+}
+
+float symmetric_dot_product_distance_avx2(
+    const uint8_t* code_a, float scale_a, float offset_a,
+    const uint8_t* code_b, float scale_b, float offset_b,
+    size_t dim
+) noexcept {
+    return symmetric_dot_product_distance_scalar(code_a, scale_a, offset_a, code_b, scale_b, offset_b, dim);
+}
+
+float symmetric_cosine_distance_avx2(
+    const uint8_t* code_a, float scale_a, float offset_a,
+    const uint8_t* code_b, float scale_b, float offset_b,
+    size_t dim
+) noexcept {
+    return symmetric_cosine_distance_scalar(code_a, scale_a, offset_a, code_b, scale_b, offset_b, dim);
+}
+
+#endif
 
 // =============================================================================
 // Dynamic Kernel Dispatch Resolvers

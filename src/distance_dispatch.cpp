@@ -7,7 +7,7 @@
 namespace hnsw {
 
 SimdLevel detect_supported_simd() noexcept {
-#if defined(__GNUC__) || defined(__clang__)
+#if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86))
     __builtin_cpu_init();
     if (__builtin_cpu_supports("avx512f") &&
         __builtin_cpu_supports("avx512dq") &&
@@ -23,17 +23,24 @@ SimdLevel detect_supported_simd() noexcept {
     __cpuid(cpu_info, 0);
     int num_ids = cpu_info[0];
     if (num_ids >= 7) {
-        __cpuidex(cpu_info, 7, 0);
-        int ebx = cpu_info[1];
-        const bool has_avx512 = (ebx & (1 << 16)) && (ebx & (1 << 17)) && (ebx & (1 << 30)) && (ebx & (1 << 31));
-        if (has_avx512) {
-            return SimdLevel::AVX512;
-        }
-        const bool has_avx2 = (ebx & (1 << 5));
         __cpuid(cpu_info, 1);
-        const bool has_fma = (cpu_info[2] & (1 << 12));
-        if (has_avx2 && has_fma) {
-            return SimdLevel::AVX2;
+        const bool osxsave = (cpu_info[2] & (1U << 27)) != 0;
+        const bool has_fma = (cpu_info[2] & (1U << 12)) != 0;
+
+        if (osxsave) {
+            unsigned long long xcr0 = _xgetbv(0);
+            __cpuidex(cpu_info, 7, 0);
+            unsigned int ebx = static_cast<unsigned int>(cpu_info[1]);
+            const bool has_avx512 = ((xcr0 & 0xE6) == 0xE6) &&
+                ((ebx & (1U << 16)) != 0) && ((ebx & (1U << 17)) != 0) &&
+                ((ebx & (1U << 30)) != 0) && ((ebx & (1U << 31)) != 0);
+            if (has_avx512) {
+                return SimdLevel::AVX512;
+            }
+            const bool has_avx2 = ((xcr0 & 0x06) == 0x06) && ((ebx & (1U << 5)) != 0);
+            if (has_avx2 && has_fma) {
+                return SimdLevel::AVX2;
+            }
         }
     }
 #endif

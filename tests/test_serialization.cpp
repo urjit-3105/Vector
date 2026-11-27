@@ -1052,6 +1052,63 @@ TEST_CASE(test_atomic_write_replacement) {
     }
 }
 
+// =============================================================================
+// Empty and Truncated File Mmap Verification
+// =============================================================================
+
+TEST_CASE(test_mmap_empty_and_truncated_files) {
+    const auto temp_dir = get_temp_test_dir();
+    TempDirCleaner cleaner{temp_dir};
+
+    const auto empty_path = temp_dir / "empty.bin";
+    {
+        std::ofstream out(empty_path, std::ios::binary);
+        // Creates a 0-byte file
+    }
+
+    const auto one_byte_path = temp_dir / "one_byte.bin";
+    {
+        std::ofstream out(one_byte_path, std::ios::binary);
+        const char dummy = 'H';
+        out.write(&dummy, 1);
+    }
+
+    const auto truncated_path = temp_dir / "truncated_64.bin";
+    {
+        std::ofstream out(truncated_path, std::ios::binary);
+        const char dummy[64] = {0}; // 64 bytes < sizeof(FileHeader) (256 bytes)
+        out.write(dummy, sizeof(dummy));
+    }
+
+    const auto boundary_path = temp_dir / "boundary_255.bin";
+    {
+        std::ofstream out(boundary_path, std::ios::binary);
+        const std::vector<char> dummy(sizeof(FileHeader) - 1, 0); // 255 bytes < 256 bytes
+        out.write(dummy.data(), static_cast<std::streamsize>(dummy.size()));
+    }
+
+    const std::vector<std::filesystem::path> invalid_files = {
+        empty_path,
+        one_byte_path,
+        truncated_path,
+        boundary_path
+    };
+
+    for (const auto& path : invalid_files) {
+        // Must throw std::runtime_error across all 4 mmap index classes
+        ASSERT_THROW(MmapFlatIndex(path), std::runtime_error);
+        ASSERT_THROW(MmapHnswIndex(path), std::runtime_error);
+        ASSERT_THROW(MmapFlatIndexSQ8(path), std::runtime_error);
+        ASSERT_THROW(MmapHnswIndexSQ8(path), std::runtime_error);
+
+        // inspect_index_file must also throw std::runtime_error
+        ASSERT_THROW(inspect_index_file(path), std::runtime_error);
+
+        // verify_index_file must safely return false without throwing or crashing
+        ASSERT_FALSE(verify_index_file(path));
+    }
+}
+
 } // namespace hnsw::test
 
 int main() {

@@ -805,6 +805,28 @@ TEST_CASE(test_hnsw_odd_dimension_support) {
     ASSERT_TRUE(recall >= 0.80); // top-k overlap
 }
 
+TEST_CASE(test_hnsw_add_batch_empty_ids_non_empty_vectors) {
+    HnswIndex index(4, MetricType::L2);
+    std::vector<VectorId> empty_ids;
+    std::vector<float> non_empty_vectors = {1.0f, 2.0f, 3.0f, 4.0f};
+
+    // When IDs is empty but vector buffer is non-empty, must throw std::invalid_argument
+    ASSERT_THROW(index.add_batch(empty_ids, non_empty_vectors), std::invalid_argument);
+
+    // When IDs is non-empty but vector buffer is empty, must throw std::invalid_argument
+    std::vector<VectorId> non_empty_ids = {101};
+    std::vector<float> empty_vectors;
+    ASSERT_THROW(index.add_batch(non_empty_ids, empty_vectors), std::invalid_argument);
+
+    // When IDs count * dimension does not match vector buffer size, must throw std::invalid_argument
+    std::vector<VectorId> two_ids = {101, 102};
+    ASSERT_THROW(index.add_batch(two_ids, non_empty_vectors), std::invalid_argument);
+
+    // When both IDs and vector buffer are empty, add_batch is a valid no-op
+    index.add_batch(empty_ids, empty_vectors);
+    ASSERT_EQ(index.size(), 0);
+}
+
 } // namespace hnsw::test
 
 int main() {
