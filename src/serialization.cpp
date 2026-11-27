@@ -74,7 +74,10 @@ struct TempFileGuard {
     }
 };
 
-void validate_header(const FileHeader& header, size_t file_size, IndexType expected_type) {
+void validate_header(const FileHeader& header, uint64_t file_size, IndexType expected_type) {
+    if (file_size < sizeof(FileHeader)) {
+        throw std::runtime_error("File size is smaller than header size");
+    }
     if (std::memcmp(header.magic, "HNSW", 4) != 0) {
         throw std::runtime_error("Invalid file format: bad magic header");
     }
@@ -1196,6 +1199,9 @@ MmapFlatIndex::MmapFlatIndex(const std::filesystem::path& path, SimdLevel simd)
     , m_simd(simd)
     , m_id_map_flag(std::make_unique<std::once_flag>())
 {
+    if (!m_mmap.is_open() || m_mmap.size() < sizeof(FileHeader)) {
+        throw std::runtime_error("File is empty or truncated: " + path.string());
+    }
     const auto* header = reinterpret_cast<const FileHeader*>(m_mmap.data());
     validate_header(*header, m_mmap.size(), IndexType::Flat);
 
@@ -1448,6 +1454,9 @@ MmapHnswIndex::MmapHnswIndex(const std::filesystem::path& path, SimdLevel simd)
     , m_simd(simd)
     , m_id_map_flag(std::make_unique<std::once_flag>())
 {
+    if (!m_mmap.is_open() || m_mmap.size() < sizeof(FileHeader)) {
+        throw std::runtime_error("File is empty or truncated: " + path.string());
+    }
     const auto* header = reinterpret_cast<const FileHeader*>(m_mmap.data());
     validate_header(*header, m_mmap.size(), IndexType::Hnsw);
 
@@ -1796,6 +1805,9 @@ MmapFlatIndexSQ8::MmapFlatIndexSQ8(const std::filesystem::path& path, SimdLevel 
     , m_effective_simd(simd == SimdLevel::Auto ? detect_supported_simd() : simd)
     , m_id_map_flag(std::make_unique<std::once_flag>())
 {
+    if (!m_mmap.is_open() || m_mmap.size() < sizeof(FileHeader)) {
+        throw std::runtime_error("File is empty or truncated: " + path.string());
+    }
     const auto* header = reinterpret_cast<const FileHeader*>(m_mmap.data());
     validate_header(*header, m_mmap.size(), IndexType::FlatSQ8);
 
@@ -2084,6 +2096,9 @@ MmapHnswIndexSQ8::MmapHnswIndexSQ8(const std::filesystem::path& path, SimdLevel 
     , m_effective_simd(simd == SimdLevel::Auto ? detect_supported_simd() : simd)
     , m_id_map_flag(std::make_unique<std::once_flag>())
 {
+    if (!m_mmap.is_open() || m_mmap.size() < sizeof(FileHeader)) {
+        throw std::runtime_error("File is empty or truncated: " + path.string());
+    }
     const auto* header = reinterpret_cast<const FileHeader*>(m_mmap.data());
     validate_header(*header, m_mmap.size(), IndexType::HnswSQ8);
 

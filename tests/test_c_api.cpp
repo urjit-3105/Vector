@@ -504,6 +504,15 @@ TEST_CASE(test_c_api_error_handling) {
     ASSERT_EQ(hnsw_mmap_open("non_existent_file_path_xyz.bin", &mmap_idx), HNSW_ERR_NOT_FOUND);
     ASSERT_TRUE(std::strlen(hnsw_get_last_error()) > 0);
 
+    // Test 0-byte file handling in hnsw_load and hnsw_mmap_open
+    const auto empty_file = temp_dir / "empty.bin";
+    {
+        std::ofstream out(empty_file, std::ios::binary);
+    }
+    ASSERT_EQ(hnsw_load(empty_file.string().c_str(), &load_idx), HNSW_ERR_IO);
+    ASSERT_EQ(hnsw_mmap_open(empty_file.string().c_str(), &mmap_idx), HNSW_ERR_IO);
+    ASSERT_TRUE(std::strlen(hnsw_get_last_error()) > 0);
+
     // Test corrupted file handling in hnsw_load and hnsw_mmap_open
     const auto corrupt_file = temp_dir / "corrupted.bin";
     {

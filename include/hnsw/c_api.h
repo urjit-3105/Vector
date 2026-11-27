@@ -15,6 +15,8 @@
 #if defined(_WIN32) || defined(__CYGWIN__)
     #if defined(HNSW_EXPORTS)
         #define HNSW_API __declspec(dllexport)
+    #elif defined(HNSW_SHARED)
+        #define HNSW_API __declspec(dllimport)
     #else
         #define HNSW_API
     #endif

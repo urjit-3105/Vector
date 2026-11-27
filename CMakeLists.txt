@@ -6,7 +6,13 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Optimization and warning flags
-if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+if (MSVC)
+    add_compile_options(
+        /O2
+        /W4
+        /permissive-
+    )
+elseif (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_compile_options(
         -O3
         -Wall
@@ -14,7 +20,7 @@ if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         -Wpedantic
         -Wconversion
         -Wshadow
-        -Wno-psabi
+        $<$<CXX_COMPILER_ID:GNU>:-Wno-psabi>
     )
 endif()
 
@@ -31,7 +37,6 @@ add_library(hnsw_core STATIC
     src/flat_index_sq8.cpp
     src/hnsw_index_sq8.cpp
     src/serialization.cpp
-    src/c_api.cpp
 )
 
 target_include_directories(hnsw_core PUBLIC
@@ -46,22 +51,38 @@ target_link_libraries(hnsw PRIVATE hnsw_core)
 target_include_directories(hnsw PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_compile_definitions(hnsw PRIVATE HNSW_EXPORTS)
+target_compile_definitions(hnsw PRIVATE HNSW_EXPORTS INTERFACE HNSW_SHARED)
 if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_link_options(hnsw PRIVATE -static-libgcc -static-libstdc++ -Wl,-Bstatic,--whole-archive -lwinpthread -Wl,--no-whole-archive,-Bdynamic)
+    if (MINGW)
+        target_link_options(hnsw PRIVATE -static-libgcc -static-libstdc++ -Wl,-Bstatic,--whole-archive -lwinpthread -Wl,--no-whole-archive,-Bdynamic)
+    elseif (NOT WIN32)
+        target_link_options(hnsw PRIVATE -pthread)
+    endif()
 endif()
 
 # Target-specific SIMD instruction sets
-if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    set_source_files_properties(src/distance_avx2.cpp PROPERTIES
-        COMPILE_OPTIONS "-mavx2;-mfma"
-    )
-    set_source_files_properties(src/quantization.cpp PROPERTIES
-        COMPILE_OPTIONS "-mavx2;-mfma"
-    )
-    set_source_files_properties(src/distance_avx512.cpp PROPERTIES
-        COMPILE_OPTIONS "-mavx512f;-mavx512dq;-mavx512bw;-mavx512vl"
-    )
+if (CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64|i[3-6]86|x86")
+    if (MSVC)
+        set_source_files_properties(src/distance_avx2.cpp PROPERTIES
+            COMPILE_OPTIONS "/arch:AVX2"
+        )
+        set_source_files_properties(src/quantization.cpp PROPERTIES
+            COMPILE_OPTIONS "/arch:AVX2"
+        )
+        set_source_files_properties(src/distance_avx512.cpp PROPERTIES
+            COMPILE_OPTIONS "/arch:AVX512"
+        )
+    elseif (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        set_source_files_properties(src/distance_avx2.cpp PROPERTIES
+            COMPILE_OPTIONS "-mavx2;-mfma"
+        )
+        set_source_files_properties(src/quantization.cpp PROPERTIES
+            COMPILE_OPTIONS "-mavx2;-mfma"
+        )
+        set_source_files_properties(src/distance_avx512.cpp PROPERTIES
+            COMPILE_OPTIONS "-mavx512f;-mavx512dq;-mavx512bw;-mavx512vl"
+        )
+    endif()
 endif()
 
 # Testing
@@ -119,7 +140,7 @@ add_test(NAME test_serialization COMMAND test_serialization)
 add_executable(test_c_api
     tests/test_c_api.cpp
 )
-target_link_libraries(test_c_api PRIVATE hnsw_core)
+target_link_libraries(test_c_api PRIVATE hnsw)
 target_include_directories(test_c_api PRIVATE tests)
 add_test(NAME test_c_api COMMAND test_c_api)
 
@@ -158,6 +179,6 @@ target_link_libraries(bench_serialization PRIVATE hnsw_core)
 add_executable(demo
     examples/demo.cpp
 )
-target_link_libraries(demo PRIVATE hnsw_core)
+target_link_libraries(demo PRIVATE hnsw)
 target_include_directories(demo PRIVATE include)
 

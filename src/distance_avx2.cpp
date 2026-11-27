@@ -1,5 +1,6 @@
 #include "hnsw/distance.hpp"
 
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
 #include <immintrin.h>
 #include <cmath>
 
@@ -494,5 +495,74 @@ void cosine_distance_1to4_avx2_kernel(
         distances[j] = 1.0f - sim;
     }
 }
+
+#else
+
+// Non-x86 fallback kernels forwarding directly to reference scalar kernels
+float l2_squared_avx2_kernel(const float* a, const float* b, size_t dim) noexcept {
+    return l2_squared_scalar_kernel(a, b, dim);
+}
+
+float dot_product_avx2_kernel(const float* a, const float* b, size_t dim) noexcept {
+    return dot_product_scalar_kernel(a, b, dim);
+}
+
+float dot_product_distance_avx2_kernel(const float* a, const float* b, size_t dim) noexcept {
+    return dot_product_distance_scalar_kernel(a, b, dim);
+}
+
+float cosine_distance_avx2_kernel(const float* a, const float* b, size_t dim) noexcept {
+    return cosine_distance_scalar_kernel(a, b, dim);
+}
+
+void l2_squared_1to4_avx2_kernel(
+    const float* query,
+    const float* b0,
+    const float* b1,
+    const float* b2,
+    const float* b3,
+    size_t dim,
+    float* distances
+) noexcept {
+    l2_squared_1to4_scalar_kernel(query, b0, b1, b2, b3, dim, distances);
+}
+
+void dot_product_1to4_avx2_kernel(
+    const float* query,
+    const float* b0,
+    const float* b1,
+    const float* b2,
+    const float* b3,
+    size_t dim,
+    float* distances
+) noexcept {
+    dot_product_1to4_scalar_kernel(query, b0, b1, b2, b3, dim, distances);
+}
+
+void dot_product_distance_1to4_avx2_kernel(
+    const float* query,
+    const float* b0,
+    const float* b1,
+    const float* b2,
+    const float* b3,
+    size_t dim,
+    float* distances
+) noexcept {
+    dot_product_distance_1to4_scalar_kernel(query, b0, b1, b2, b3, dim, distances);
+}
+
+void cosine_distance_1to4_avx2_kernel(
+    const float* query,
+    const float* b0,
+    const float* b1,
+    const float* b2,
+    const float* b3,
+    size_t dim,
+    float* distances
+) noexcept {
+    cosine_distance_1to4_scalar_kernel(query, b0, b1, b2, b3, dim, distances);
+}
+
+#endif
 
 } // namespace hnsw
