@@ -98,9 +98,9 @@ A high-performance, embedded vector search engine built from scratch in C++20 or
 ## 4. Engineering Milestones
 
 - [x] **Milestone 1:** Baseline brute-force linear search (Flat index) + testing harness with synthetic vectors.
-- [ ] **Milestone 2:** Hand-written AVX2 / FMA distance kernels with micro-benchmarks comparing against naive C++ loops.
-- [ ] **Milestone 3:** Core HNSW implementation (Insertion algorithm, greedy beam search, edge pruning).
-- [ ] **Milestone 4:** Benchmark against SIFT1M dataset (Measure Recall@K vs. QPS curve).
-- [ ] **Milestone 5:** INT8 Scalar Quantization (SQ8) support + memory benchmarks.
-- [ ] **Milestone 6:** Binary file persistence format (`save_index` / `load_index` / `mmap`).
-- [ ] **Milestone 7:** Clean interactive CLI / C-API demo + reproducible benchmark charts for GitHub README and LinkedIn.
+- [x] **Milestone 2:** Hand-written AVX2 / AVX-512 distance kernels with 1-to-4 batch distance kernels, masked remainder load, software prefetching, and microbenchmarks comparing against naive C++ loops.
+- [x] **Milestone 3:** Core HNSW implementation (Insertion algorithm, greedy beam search, edge pruning).
+- [x] **Milestone 4:** Benchmark against SIFT1M dataset (Measure Recall@K vs. QPS curve).
+- [x] **Milestone 5:** INT8 Scalar Quantization (SQ8) support + memory benchmarks.
+- [x] **Milestone 6:** Binary file persistence format (`save_index` / `load_index` / `mmap`).
+- [x] **Milestone 7:** Clean interactive CLI / C-API demo + reproducible benchmark charts for GitHub README and LinkedIn.

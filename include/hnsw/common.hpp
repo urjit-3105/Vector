@@ -37,7 +37,20 @@ struct SearchResult {
     VectorId id{0};
     Distance distance{0.0f};
 
-    auto operator<=>(const SearchResult& other) const = default;
+    // Primary sort key is distance (nearest neighbor first).
+    // Secondary sort key is id for deterministic tie-breaking.
+    constexpr std::partial_ordering operator<=>(const SearchResult& other) const noexcept {
+        if (auto cmp = distance <=> other.distance; cmp != 0) {
+            return cmp;
+        }
+        if (id < other.id) return std::partial_ordering::less;
+        if (id > other.id) return std::partial_ordering::greater;
+        return std::partial_ordering::equivalent;
+    }
+
+    constexpr bool operator==(const SearchResult& other) const noexcept {
+        return distance == other.distance && id == other.id;
+    }
 };
 
 // 64-byte alignment corresponds to the x86 L1 cache-line size and AVX-512 register width (512 bits = 64 bytes).
@@ -52,6 +65,9 @@ constexpr size_t compute_padded_dimension(size_t dim) noexcept {
 
 template <typename T, size_t Alignment = 64>
 class AlignedAllocator {
+    static_assert((Alignment & (Alignment - 1)) == 0, "Alignment must be a power of two");
+    static_assert(Alignment >= sizeof(void*), "Alignment must be at least pointer size");
+
 public:
     using value_type = T;
     using size_type = size_t;

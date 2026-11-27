@@ -6,169 +6,246 @@
 #include <iomanip>
 #include <vector>
 #include <numeric>
+#include <sstream>
 
 namespace hnsw::bench {
 
-struct BenchResult {
-    double time_ns_per_call;
-    double million_ops_per_sec;
-    double gflops;
+inline std::string format_speedup(double baseline_ns, double opt_ns) {
+    if (opt_ns <= 0.0) return "N/A";
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(2) << (baseline_ns / opt_ns) << "x";
+    return oss.str();
+}
+
+struct BenchMetric {
+    double ns_per_vector;       // effective latency per single vector distance comparison
+    double ns_per_batch;        // latency per batch of 4 vector distance comparisons
+    double m_vecs_per_sec;      // throughput in million vectors evaluated / second
+    double gflops;              // effective GFLOPS
 };
 
-template <typename Func>
-BenchResult benchmark_kernel(
-    Func&& func,
-    const float* a,
-    const float* b,
+template <typename Func1to1>
+BenchMetric benchmark_1to1_quad(
+    Func1to1&& func,
+    const float* q,
+    const float* b0,
+    const float* b1,
+    const float* b2,
+    const float* b3,
     size_t dim,
     size_t flops_per_dim,
-    size_t iterations = 200000
+    size_t iterations = 100000
 ) {
+    alignas(64) float dists[4] = {0.0f};
+
     // Warmup
-    volatile float sink = 0.0f;
-    for (size_t i = 0; i < 10000; ++i) {
-        sink = func(a, b, dim);
+    for (size_t i = 0; i < 2000; ++i) {
+        dists[0] = func(q, b0, dim);
+        dists[1] = func(q, b1, dim);
+        dists[2] = func(q, b2, dim);
+        dists[3] = func(q, b3, dim);
     }
 
     const auto start = std::chrono::high_resolution_clock::now();
     for (size_t i = 0; i < iterations; ++i) {
-        sink = func(a, b, dim);
+        dists[0] = func(q, b0, dim);
+        dists[1] = func(q, b1, dim);
+        dists[2] = func(q, b2, dim);
+        dists[3] = func(q, b3, dim);
     }
     const auto end = std::chrono::high_resolution_clock::now();
 
     const double total_ns = static_cast<double>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count()
     );
-    const double ns_per_call = total_ns / static_cast<double>(iterations);
-    const double m_ops_per_sec = (1.0e9 / ns_per_call) / 1.0e6;
-    const double gflops = (static_cast<double>(dim * flops_per_dim) / ns_per_call);
+    const double ns_per_batch = total_ns / static_cast<double>(iterations);
+    const double ns_per_vector = ns_per_batch / 4.0;
+    const double m_vecs_per_sec = (1.0e9 / ns_per_vector) / 1.0e6;
+    const double gflops = (static_cast<double>(dim * flops_per_dim) / ns_per_vector);
 
-    // Prevent compiler dead-code elimination
-    if (sink == 1234567.0f) {
-        std::cout << "sink: " << sink << "\n";
+    if (dists[0] == 1234567.0f) {
+        std::cout << "dists: " << dists[0] << "\n";
     }
 
-    return {ns_per_call, m_ops_per_sec, gflops};
+    return {ns_per_vector, ns_per_batch, m_vecs_per_sec, gflops};
+}
+
+template <typename Func1to4>
+BenchMetric benchmark_1to4_batch(
+    Func1to4&& func,
+    const float* q,
+    const float* b0,
+    const float* b1,
+    const float* b2,
+    const float* b3,
+    size_t dim,
+    size_t flops_per_dim,
+    size_t iterations = 100000
+) {
+    alignas(64) float dists[4] = {0.0f};
+
+    // Warmup
+    for (size_t i = 0; i < 2000; ++i) {
+        func(q, b0, b1, b2, b3, dim, dists);
+    }
+
+    const auto start = std::chrono::high_resolution_clock::now();
+    for (size_t i = 0; i < iterations; ++i) {
+        func(q, b0, b1, b2, b3, dim, dists);
+    }
+    const auto end = std::chrono::high_resolution_clock::now();
+
+    const double total_ns = static_cast<double>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count()
+    );
+    const double ns_per_batch = total_ns / static_cast<double>(iterations);
+    const double ns_per_vector = ns_per_batch / 4.0;
+    const double m_vecs_per_sec = (1.0e9 / ns_per_vector) / 1.0e6;
+    const double gflops = (static_cast<double>(dim * flops_per_dim) / ns_per_vector);
+
+    if (dists[0] == 1234567.0f) {
+        std::cout << "dists: " << dists[0] << "\n";
+    }
+
+    return {ns_per_vector, ns_per_batch, m_vecs_per_sec, gflops};
+}
+
+void print_benchmark_row(
+    const std::string& kernel,
+    size_t dim,
+    const std::string& mode,
+    const std::string& impl,
+    const BenchMetric& m,
+    const std::string& speedup_scalar,
+    const std::string& batch_gain
+) {
+    std::cout << std::left
+              << std::setw(8)  << kernel
+              << std::setw(6)  << dim
+              << std::setw(8)  << mode
+              << std::setw(11) << impl
+              << std::setw(14) << std::fixed << std::setprecision(2) << m.ns_per_vector
+              << std::setw(13) << std::fixed << std::setprecision(2) << m.ns_per_batch
+              << std::setw(16) << std::fixed << std::setprecision(2) << m.m_vecs_per_sec
+              << std::setw(12) << std::fixed << std::setprecision(2) << m.gflops
+              << std::setw(12) << speedup_scalar
+              << std::setw(10) << batch_gain
+              << "\n";
 }
 
 void run_benchmarks() {
-    std::cout << "\n========================================================================================\n";
-    std::cout << "                         SIMD DISTANCE KERNEL MICROBENCHMARK                           \n";
-    std::cout << "========================================================================================\n";
-    std::cout << std::left << std::setw(10) << "Kernel"
-              << std::setw(8)  << "Dim"
-              << std::setw(12) << "Impl"
-              << std::setw(16) << "Latency (ns)"
-              << std::setw(18) << "Throughput (M/s)"
-              << std::setw(14) << "GFLOPS"
+    std::cout << "\n====================================================================================================\n";
+    std::cout << "                 DISTANCE KERNEL MICROBENCHMARK: 1-to-1 vs. 1-to-4 BATCH KERNELS                    \n";
+    std::cout << "====================================================================================================\n";
+    std::cout << std::left
+              << std::setw(8)  << "Kernel"
+              << std::setw(6)  << "Dim"
+              << std::setw(8)  << "Mode"
+              << std::setw(11) << "Impl"
+              << std::setw(14) << "Lat (ns/vec)"
+              << std::setw(13) << "Batch (ns)"
+              << std::setw(16) << "Throughput(M/s)"
+              << std::setw(12) << "GFLOPS"
               << std::setw(12) << "Speedup"
+              << std::setw(10) << "1v4 Gain"
               << "\n";
-    std::cout << "----------------------------------------------------------------------------------------\n";
+    std::cout << "----------------------------------------------------------------------------------------------------\n";
 
-    const std::vector<size_t> dims = {64, 128, 768, 1536};
+    // Benchmarking both standard and odd / non-multiple-of-32 dimensions
+    const std::vector<size_t> dims = {64, 65, 128, 300, 768, 1536};
     SyntheticVectorGenerator gen(42);
 
+    const SimdLevel supported = detect_supported_simd();
+    const bool has_avx2 = (supported == SimdLevel::AVX2 || supported == SimdLevel::AVX512);
+    const bool has_avx512 = (supported == SimdLevel::AVX512);
+
     for (size_t dim : dims) {
-        auto u = gen.generate_uniform(1, dim, -1.0f, 1.0f);
-        auto v = gen.generate_uniform(1, dim, -1.0f, 1.0f);
+        auto q  = gen.generate_uniform(1, dim, -1.0f, 1.0f);
+        auto b0 = gen.generate_uniform(1, dim, -1.0f, 1.0f);
+        auto b1 = gen.generate_uniform(1, dim, -1.0f, 1.0f);
+        auto b2 = gen.generate_uniform(1, dim, -1.0f, 1.0f);
+        auto b3 = gen.generate_uniform(1, dim, -1.0f, 1.0f);
 
-        // --- L2 Squared (2 FLOPs per dim) ---
-        auto res_l2_scalar = benchmark_kernel(l2_squared_scalar_kernel, u.data(), v.data(), dim, 2);
-        auto res_l2_avx2   = benchmark_kernel(l2_squared_avx2_kernel,   u.data(), v.data(), dim, 2);
-        auto res_l2_avx512 = benchmark_kernel(l2_squared_avx512_kernel, u.data(), v.data(), dim, 2);
+        const float* q_ptr  = q.data();
+        const float* b0_ptr = b0.data();
+        const float* b1_ptr = b1.data();
+        const float* b2_ptr = b2.data();
+        const float* b3_ptr = b3.data();
 
-        std::cout << std::left << std::setw(10) << "L2"
-                  << std::setw(8)  << dim
-                  << std::setw(12) << "Scalar"
-                  << std::setw(16) << std::fixed << std::setprecision(2) << res_l2_scalar.time_ns_per_call
-                  << std::setw(18) << std::fixed << std::setprecision(2) << res_l2_scalar.million_ops_per_sec
-                  << std::setw(14) << std::fixed << std::setprecision(2) << res_l2_scalar.gflops
-                  << std::setw(12) << "1.00x"
-                  << "\n";
+        // ---------------------------------------------------------------------
+        // L2 Squared Distance (2 FLOPs per dim)
+        // ---------------------------------------------------------------------
+        auto l2_1to1_scalar = benchmark_1to1_quad(l2_squared_scalar_kernel, q_ptr, b0_ptr, b1_ptr, b2_ptr, b3_ptr, dim, 2);
+        auto l2_1to4_scalar = benchmark_1to4_batch(l2_squared_1to4_scalar_kernel, q_ptr, b0_ptr, b1_ptr, b2_ptr, b3_ptr, dim, 2);
+        const double base_l2 = l2_1to1_scalar.ns_per_vector;
+        print_benchmark_row("L2", dim, "1-to-1", "Scalar",  l2_1to1_scalar, "1.00x", "-");
+        print_benchmark_row("L2", dim, "1-to-4", "Scalar",  l2_1to4_scalar, format_speedup(base_l2, l2_1to4_scalar.ns_per_vector), format_speedup(l2_1to1_scalar.ns_per_vector, l2_1to4_scalar.ns_per_vector));
 
-        std::cout << std::left << std::setw(10) << "L2"
-                  << std::setw(8)  << dim
-                  << std::setw(12) << "AVX2+FMA"
-                  << std::setw(16) << std::fixed << std::setprecision(2) << res_l2_avx2.time_ns_per_call
-                  << std::setw(18) << std::fixed << std::setprecision(2) << res_l2_avx2.million_ops_per_sec
-                  << std::setw(14) << std::fixed << std::setprecision(2) << res_l2_avx2.gflops
-                  << std::setw(12) << (std::to_string(res_l2_scalar.time_ns_per_call / res_l2_avx2.time_ns_per_call).substr(0, 4) + "x")
-                  << "\n";
+        if (has_avx2) {
+            auto l2_1to1_avx2 = benchmark_1to1_quad(l2_squared_avx2_kernel, q_ptr, b0_ptr, b1_ptr, b2_ptr, b3_ptr, dim, 2);
+            auto l2_1to4_avx2 = benchmark_1to4_batch(l2_squared_1to4_avx2_kernel, q_ptr, b0_ptr, b1_ptr, b2_ptr, b3_ptr, dim, 2);
+            print_benchmark_row("L2", dim, "1-to-1", "AVX2", l2_1to1_avx2, format_speedup(base_l2, l2_1to1_avx2.ns_per_vector), "-");
+            print_benchmark_row("L2", dim, "1-to-4", "AVX2", l2_1to4_avx2, format_speedup(base_l2, l2_1to4_avx2.ns_per_vector), format_speedup(l2_1to1_avx2.ns_per_vector, l2_1to4_avx2.ns_per_vector));
+        }
 
-        std::cout << std::left << std::setw(10) << "L2"
-                  << std::setw(8)  << dim
-                  << std::setw(12) << "AVX-512"
-                  << std::setw(16) << std::fixed << std::setprecision(2) << res_l2_avx512.time_ns_per_call
-                  << std::setw(18) << std::fixed << std::setprecision(2) << res_l2_avx512.million_ops_per_sec
-                  << std::setw(14) << std::fixed << std::setprecision(2) << res_l2_avx512.gflops
-                  << std::setw(12) << (std::to_string(res_l2_scalar.time_ns_per_call / res_l2_avx512.time_ns_per_call).substr(0, 4) + "x")
-                  << "\n";
+        if (has_avx512) {
+            auto l2_1to1_avx512 = benchmark_1to1_quad(l2_squared_avx512_kernel, q_ptr, b0_ptr, b1_ptr, b2_ptr, b3_ptr, dim, 2);
+            auto l2_1to4_avx512 = benchmark_1to4_batch(l2_squared_1to4_avx512_kernel, q_ptr, b0_ptr, b1_ptr, b2_ptr, b3_ptr, dim, 2);
+            print_benchmark_row("L2", dim, "1-to-1", "AVX-512", l2_1to1_avx512, format_speedup(base_l2, l2_1to1_avx512.ns_per_vector), "-");
+            print_benchmark_row("L2", dim, "1-to-4", "AVX-512", l2_1to4_avx512, format_speedup(base_l2, l2_1to4_avx512.ns_per_vector), format_speedup(l2_1to1_avx512.ns_per_vector, l2_1to4_avx512.ns_per_vector));
+        }
 
-        // --- Dot Product (2 FLOPs per dim) ---
-        auto res_dot_scalar = benchmark_kernel(dot_product_scalar_kernel, u.data(), v.data(), dim, 2);
-        auto res_dot_avx2   = benchmark_kernel(dot_product_avx2_kernel,   u.data(), v.data(), dim, 2);
-        auto res_dot_avx512 = benchmark_kernel(dot_product_avx512_kernel, u.data(), v.data(), dim, 2);
+        std::cout << "  - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -\n";
 
-        std::cout << std::left << std::setw(10) << "Dot"
-                  << std::setw(8)  << dim
-                  << std::setw(12) << "Scalar"
-                  << std::setw(16) << std::fixed << std::setprecision(2) << res_dot_scalar.time_ns_per_call
-                  << std::setw(18) << std::fixed << std::setprecision(2) << res_dot_scalar.million_ops_per_sec
-                  << std::setw(14) << std::fixed << std::setprecision(2) << res_dot_scalar.gflops
-                  << std::setw(12) << "1.00x"
-                  << "\n";
+        // ---------------------------------------------------------------------
+        // Dot Product (2 FLOPs per dim)
+        // ---------------------------------------------------------------------
+        auto dot_1to1_scalar = benchmark_1to1_quad(dot_product_scalar_kernel, q_ptr, b0_ptr, b1_ptr, b2_ptr, b3_ptr, dim, 2);
+        auto dot_1to4_scalar = benchmark_1to4_batch(dot_product_1to4_scalar_kernel, q_ptr, b0_ptr, b1_ptr, b2_ptr, b3_ptr, dim, 2);
+        const double base_dot = dot_1to1_scalar.ns_per_vector;
+        print_benchmark_row("Dot", dim, "1-to-1", "Scalar",  dot_1to1_scalar, "1.00x", "-");
+        print_benchmark_row("Dot", dim, "1-to-4", "Scalar",  dot_1to4_scalar, format_speedup(base_dot, dot_1to4_scalar.ns_per_vector), format_speedup(dot_1to1_scalar.ns_per_vector, dot_1to4_scalar.ns_per_vector));
 
-        std::cout << std::left << std::setw(10) << "Dot"
-                  << std::setw(8)  << dim
-                  << std::setw(12) << "AVX2+FMA"
-                  << std::setw(16) << std::fixed << std::setprecision(2) << res_dot_avx2.time_ns_per_call
-                  << std::setw(18) << std::fixed << std::setprecision(2) << res_dot_avx2.million_ops_per_sec
-                  << std::setw(14) << std::fixed << std::setprecision(2) << res_dot_avx2.gflops
-                  << std::setw(12) << (std::to_string(res_dot_scalar.time_ns_per_call / res_dot_avx2.time_ns_per_call).substr(0, 4) + "x")
-                  << "\n";
+        if (has_avx2) {
+            auto dot_1to1_avx2 = benchmark_1to1_quad(dot_product_avx2_kernel, q_ptr, b0_ptr, b1_ptr, b2_ptr, b3_ptr, dim, 2);
+            auto dot_1to4_avx2 = benchmark_1to4_batch(dot_product_1to4_avx2_kernel, q_ptr, b0_ptr, b1_ptr, b2_ptr, b3_ptr, dim, 2);
+            print_benchmark_row("Dot", dim, "1-to-1", "AVX2", dot_1to1_avx2, format_speedup(base_dot, dot_1to1_avx2.ns_per_vector), "-");
+            print_benchmark_row("Dot", dim, "1-to-4", "AVX2", dot_1to4_avx2, format_speedup(base_dot, dot_1to4_avx2.ns_per_vector), format_speedup(dot_1to1_avx2.ns_per_vector, dot_1to4_avx2.ns_per_vector));
+        }
 
-        std::cout << std::left << std::setw(10) << "Dot"
-                  << std::setw(8)  << dim
-                  << std::setw(12) << "AVX-512"
-                  << std::setw(16) << std::fixed << std::setprecision(2) << res_dot_avx512.time_ns_per_call
-                  << std::setw(18) << std::fixed << std::setprecision(2) << res_dot_avx512.million_ops_per_sec
-                  << std::setw(14) << std::fixed << std::setprecision(2) << res_dot_avx512.gflops
-                  << std::setw(12) << (std::to_string(res_dot_scalar.time_ns_per_call / res_dot_avx512.time_ns_per_call).substr(0, 4) + "x")
-                  << "\n";
+        if (has_avx512) {
+            auto dot_1to1_avx512 = benchmark_1to1_quad(dot_product_avx512_kernel, q_ptr, b0_ptr, b1_ptr, b2_ptr, b3_ptr, dim, 2);
+            auto dot_1to4_avx512 = benchmark_1to4_batch(dot_product_1to4_avx512_kernel, q_ptr, b0_ptr, b1_ptr, b2_ptr, b3_ptr, dim, 2);
+            print_benchmark_row("Dot", dim, "1-to-1", "AVX-512", dot_1to1_avx512, format_speedup(base_dot, dot_1to1_avx512.ns_per_vector), "-");
+            print_benchmark_row("Dot", dim, "1-to-4", "AVX-512", dot_1to4_avx512, format_speedup(base_dot, dot_1to4_avx512.ns_per_vector), format_speedup(dot_1to1_avx512.ns_per_vector, dot_1to4_avx512.ns_per_vector));
+        }
 
-        // --- Cosine (6 FLOPs per dim) ---
-        auto res_cos_scalar = benchmark_kernel(cosine_distance_scalar_kernel, u.data(), v.data(), dim, 6);
-        auto res_cos_avx2   = benchmark_kernel(cosine_distance_avx2_kernel,   u.data(), v.data(), dim, 6);
-        auto res_cos_avx512 = benchmark_kernel(cosine_distance_avx512_kernel, u.data(), v.data(), dim, 6);
+        std::cout << "  - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -\n";
 
-        std::cout << std::left << std::setw(10) << "Cosine"
-                  << std::setw(8)  << dim
-                  << std::setw(12) << "Scalar"
-                  << std::setw(16) << std::fixed << std::setprecision(2) << res_cos_scalar.time_ns_per_call
-                  << std::setw(18) << std::fixed << std::setprecision(2) << res_cos_scalar.million_ops_per_sec
-                  << std::setw(14) << std::fixed << std::setprecision(2) << res_cos_scalar.gflops
-                  << std::setw(12) << "1.00x"
-                  << "\n";
+        // ---------------------------------------------------------------------
+        // Cosine Distance (6 FLOPs per dim)
+        // ---------------------------------------------------------------------
+        auto cos_1to1_scalar = benchmark_1to1_quad(cosine_distance_scalar_kernel, q_ptr, b0_ptr, b1_ptr, b2_ptr, b3_ptr, dim, 6);
+        auto cos_1to4_scalar = benchmark_1to4_batch(cosine_distance_1to4_scalar_kernel, q_ptr, b0_ptr, b1_ptr, b2_ptr, b3_ptr, dim, 6);
+        const double base_cos = cos_1to1_scalar.ns_per_vector;
+        print_benchmark_row("Cosine", dim, "1-to-1", "Scalar",  cos_1to1_scalar, "1.00x", "-");
+        print_benchmark_row("Cosine", dim, "1-to-4", "Scalar",  cos_1to4_scalar, format_speedup(base_cos, cos_1to4_scalar.ns_per_vector), format_speedup(cos_1to1_scalar.ns_per_vector, cos_1to4_scalar.ns_per_vector));
 
-        std::cout << std::left << std::setw(10) << "Cosine"
-                  << std::setw(8)  << dim
-                  << std::setw(12) << "AVX2+FMA"
-                  << std::setw(16) << std::fixed << std::setprecision(2) << res_cos_avx2.time_ns_per_call
-                  << std::setw(18) << std::fixed << std::setprecision(2) << res_cos_avx2.million_ops_per_sec
-                  << std::setw(14) << std::fixed << std::setprecision(2) << res_cos_avx2.gflops
-                  << std::setw(12) << (std::to_string(res_cos_scalar.time_ns_per_call / res_cos_avx2.time_ns_per_call).substr(0, 4) + "x")
-                  << "\n";
+        if (has_avx2) {
+            auto cos_1to1_avx2 = benchmark_1to1_quad(cosine_distance_avx2_kernel, q_ptr, b0_ptr, b1_ptr, b2_ptr, b3_ptr, dim, 6);
+            auto cos_1to4_avx2 = benchmark_1to4_batch(cosine_distance_1to4_avx2_kernel, q_ptr, b0_ptr, b1_ptr, b2_ptr, b3_ptr, dim, 6);
+            print_benchmark_row("Cosine", dim, "1-to-1", "AVX2", cos_1to1_avx2, format_speedup(base_cos, cos_1to1_avx2.ns_per_vector), "-");
+            print_benchmark_row("Cosine", dim, "1-to-4", "AVX2", cos_1to4_avx2, format_speedup(base_cos, cos_1to4_avx2.ns_per_vector), format_speedup(cos_1to1_avx2.ns_per_vector, cos_1to4_avx2.ns_per_vector));
+        }
 
-        std::cout << std::left << std::setw(10) << "Cosine"
-                  << std::setw(8)  << dim
-                  << std::setw(12) << "AVX-512"
-                  << std::setw(16) << std::fixed << std::setprecision(2) << res_cos_avx512.time_ns_per_call
-                  << std::setw(18) << std::fixed << std::setprecision(2) << res_cos_avx512.million_ops_per_sec
-                  << std::setw(14) << std::fixed << std::setprecision(2) << res_cos_avx512.gflops
-                  << std::setw(12) << (std::to_string(res_cos_scalar.time_ns_per_call / res_cos_avx512.time_ns_per_call).substr(0, 4) + "x")
-                  << "\n";
+        if (has_avx512) {
+            auto cos_1to1_avx512 = benchmark_1to1_quad(cosine_distance_avx512_kernel, q_ptr, b0_ptr, b1_ptr, b2_ptr, b3_ptr, dim, 6);
+            auto cos_1to4_avx512 = benchmark_1to4_batch(cosine_distance_1to4_avx512_kernel, q_ptr, b0_ptr, b1_ptr, b2_ptr, b3_ptr, dim, 6);
+            print_benchmark_row("Cosine", dim, "1-to-1", "AVX-512", cos_1to1_avx512, format_speedup(base_cos, cos_1to1_avx512.ns_per_vector), "-");
+            print_benchmark_row("Cosine", dim, "1-to-4", "AVX-512", cos_1to4_avx512, format_speedup(base_cos, cos_1to4_avx512.ns_per_vector), format_speedup(cos_1to1_avx512.ns_per_vector, cos_1to4_avx512.ns_per_vector));
+        }
 
-        std::cout << "----------------------------------------------------------------------------------------\n";
+        std::cout << "----------------------------------------------------------------------------------------------------\n";
     }
 }
 

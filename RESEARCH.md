@@ -187,13 +187,13 @@ In an HNSW graph query with $M = 32$ and $\text{efSearch} = 64$:
 
 | Milestone | Deliverable | Key Technical Challenges & Invariants |
 |:---|:---|:---|
-| **Milestone 1** (Current) | **Baseline Linear Scan & Testing Harness** | 64-byte aligned vector storage, scalar reference kernels, AVX2/FMA kernels with exact scalar parity, synthetic vector generators (uniform, unit sphere, gaussian blobs), exact Top-K bounded max-heap, 100% test coverage. |
-| **Milestone 2** | **SIMD Micro-benchmarking & Cache Profiling** | Throughput (GFLOPS, GB/s) benchmarking, compiler vectorization inspection, loop unrolling depth optimization, AVX2 vs AVX-512 scaling analysis. |
-| **Milestone 3** | **Core HNSW Graph Index** | Multi-layer skip graph, exponential level generator ($m_L = 1/\ln M$), greedy routing on upper layers, bounded beam search on layer 0, heuristic neighbor pruning with diversity rule. |
-| **Milestone 4** | **Standard Dataset Benchmarking (SIFT1M)** | SIFT1M dataset loader (fvecs/ivecs parser), Recall@K vs. QPS trade-off curves across varying `efSearch` parameters, comparison with FAISS / HNSWlib. |
-| **Milestone 5** | **INT8 Scalar Quantization (SQ8)** | Per-vector and per-dimension affine quantization ($q = \text{round}(255 \times (x - \min)/(\max - \min))$), AVX2 integer dot-product (`_mm256_maddubs_epi16` / `_mm256_madd_epi16`), asymmetric distance computation. |
-| **Milestone 6** | **Zero-Copy Disk Serialization & mmap** | Binary index format with header, versioning, alignment padding, graph topology offsets, vector payload offsets, Windows `CreateFileMapping` / POSIX `mmap` zero-copy search. |
-| **Milestone 7** | **C API, CLI & Demonstration Harness** | Clean C-ABI exports (`hnsw_create`, `hnsw_add`, `hnsw_search`, `hnsw_free`), interactive command-line interface, automated plotting scripts for latency/recall trade-offs. |
+| **Milestone 1** (Completed) | **Baseline Linear Scan & Testing Harness** | 64-byte aligned vector storage, scalar reference kernels, AVX2/FMA kernels with exact scalar parity, synthetic vector generators (uniform, unit sphere, gaussian blobs), exact Top-K bounded max-heap, 100% test coverage. |
+| **Milestone 2** (Completed) | **SIMD Micro-benchmarking, 1-to-4 Batch Kernels, Masked Load & Software Prefetching** | Throughput (GFLOPS, M/s) benchmarking, 1-to-4 batch distance kernels in AVX2/AVX-512, masked remainder load, cache-line prefetching, exact scalar parity across all dimensions. |
+| **Milestone 3** (Completed) | **Core HNSW Graph Index** | Multi-layer skip graph, exponential level generator ($m_L = 1/\ln M$), greedy routing on upper layers, bounded beam search on layer 0, heuristic neighbor pruning with diversity rule. |
+| **Milestone 4** (Completed) | **Standard Dataset Benchmarking (SIFT1M)** | SIFT1M dataset loader (fvecs/ivecs parser), Recall@K vs. QPS trade-off curves across varying `efSearch` parameters, comparison with FAISS / HNSWlib. |
+| **Milestone 5** (Completed) | **INT8 Scalar Quantization (SQ8)** | Per-vector and per-dimension affine quantization ($q = \text{round}(255 \times (x - \min)/(\max - \min))$), AVX2 integer dot-product (`_mm256_maddubs_epi16` / `_mm256_madd_epi16`), asymmetric distance computation. |
+| **Milestone 6** (Completed) | **Zero-Copy Disk Serialization & mmap** | Binary index format with header, versioning, alignment padding, graph topology offsets, vector payload offsets, Windows `CreateFileMapping` / POSIX `mmap` zero-copy search. |
+| **Milestone 7** (Completed) | **Clean C-ABI Interface, Interactive Demo & Production Documentation** | Clean portable C-ABI (`hnsw/c_api.h`, `libhnsw.dll`), opaque handles (`hnsw_index_t`, `hnsw_mmap_index_t`), full FP32/SQ8 lifecycle + mmap + heap load, interactive CLI application, production README with Mermaid diagrams and Python FFI guide, and LinkedIn engineering post draft. |
 
 ---
 

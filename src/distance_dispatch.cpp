@@ -1,5 +1,9 @@
 #include "hnsw/distance.hpp"
 
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+#include <intrin.h>
+#endif
+
 namespace hnsw {
 
 SimdLevel detect_supported_simd() noexcept {
@@ -13,6 +17,24 @@ SimdLevel detect_supported_simd() noexcept {
     }
     if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) {
         return SimdLevel::AVX2;
+    }
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+    int cpu_info[4] = {0};
+    __cpuid(cpu_info, 0);
+    int num_ids = cpu_info[0];
+    if (num_ids >= 7) {
+        __cpuidex(cpu_info, 7, 0);
+        int ebx = cpu_info[1];
+        const bool has_avx512 = (ebx & (1 << 16)) && (ebx & (1 << 17)) && (ebx & (1 << 30)) && (ebx & (1 << 31));
+        if (has_avx512) {
+            return SimdLevel::AVX512;
+        }
+        const bool has_avx2 = (ebx & (1 << 5));
+        __cpuid(cpu_info, 1);
+        const bool has_fma = (cpu_info[2] & (1 << 12));
+        if (has_avx2 && has_fma) {
+            return SimdLevel::AVX2;
+        }
     }
 #endif
     return SimdLevel::Scalar;
@@ -60,6 +82,50 @@ DistanceKernel resolve_distance_kernel(MetricType metric, SimdLevel simd) noexce
     }
 
     return &l2_squared_scalar_kernel;
+}
+
+Batch4DistanceKernel resolve_batch4_distance_kernel(MetricType metric, SimdLevel simd) noexcept {
+    if (simd == SimdLevel::Auto) {
+        simd = detect_supported_simd();
+    }
+
+    switch (simd) {
+        case SimdLevel::AVX512:
+            switch (metric) {
+                case MetricType::L2:
+                    return &l2_squared_1to4_avx512_kernel;
+                case MetricType::Cosine:
+                    return &cosine_distance_1to4_avx512_kernel;
+                case MetricType::DotProduct:
+                    return &dot_product_distance_1to4_avx512_kernel;
+            }
+            break;
+
+        case SimdLevel::AVX2:
+            switch (metric) {
+                case MetricType::L2:
+                    return &l2_squared_1to4_avx2_kernel;
+                case MetricType::Cosine:
+                    return &cosine_distance_1to4_avx2_kernel;
+                case MetricType::DotProduct:
+                    return &dot_product_distance_1to4_avx2_kernel;
+            }
+            break;
+
+        case SimdLevel::Scalar:
+        default:
+            switch (metric) {
+                case MetricType::L2:
+                    return &l2_squared_1to4_scalar_kernel;
+                case MetricType::Cosine:
+                    return &cosine_distance_1to4_scalar_kernel;
+                case MetricType::DotProduct:
+                    return &dot_product_distance_1to4_scalar_kernel;
+            }
+            break;
+    }
+
+    return &l2_squared_1to4_scalar_kernel;
 }
 
 } // namespace hnsw

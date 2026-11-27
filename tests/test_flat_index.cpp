@@ -247,6 +247,126 @@ TEST_CASE(FlatIndexClearAndReuse) {
     ASSERT_TRUE(index.contains(10));
 }
 
+TEST_CASE(SearchResultOrderingAndTieBreaking) {
+    SearchResult r1{99, 0.1f};
+    SearchResult r2{1, 0.9f};
+    ASSERT_TRUE(r1 < r2);
+    ASSERT_FALSE(r2 < r1);
+
+    // Tie breaking by ID when distances are identical
+    SearchResult r3{5, 1.0f};
+    SearchResult r4{10, 1.0f};
+    ASSERT_TRUE(r3 < r4);
+    ASSERT_FALSE(r4 < r3);
+    ASSERT_FALSE(r3 == r4);
+
+    SearchResult r5{5, 1.0f};
+    ASSERT_TRUE(r3 == r5);
+}
+
+TEST_CASE(FlatIndexPoisonVectorRejection) {
+    FlatIndex index(16, MetricType::L2);
+    std::vector<float> nan_vec(16, 1.0f);
+    nan_vec[5] = std::numeric_limits<float>::quiet_NaN();
+
+    std::vector<float> inf_vec(16, 1.0f);
+    inf_vec[3] = std::numeric_limits<float>::infinity();
+
+    ASSERT_THROW(index.add(1, nan_vec), std::invalid_argument);
+    ASSERT_THROW(index.add(2, inf_vec), std::invalid_argument);
+    ASSERT_EQ(index.size(), 0);
+
+    std::vector<float> valid_vec(16, 2.0f);
+    index.add(10, valid_vec);
+    ASSERT_EQ(index.size(), 1);
+
+    ASSERT_THROW(index.search(nan_vec, 5), std::invalid_argument);
+    ASSERT_THROW(index.search(inf_vec, 5), std::invalid_argument);
+}
+
+TEST_CASE(FlatIndexTieBreakingDeterminism) {
+    FlatIndex index(4, MetricType::L2);
+    // Add 4 vectors equidistant to origin (0, 0, 0, 0)
+    std::vector<float> v1 = {1.0f, 0.0f, 0.0f, 0.0f}; // id 40
+    std::vector<float> v2 = {0.0f, 1.0f, 0.0f, 0.0f}; // id 20
+    std::vector<float> v3 = {0.0f, 0.0f, 1.0f, 0.0f}; // id 30
+    std::vector<float> v4 = {0.0f, 0.0f, 0.0f, 1.0f}; // id 10
+
+    index.add(40, v1);
+    index.add(20, v2);
+    index.add(30, v3);
+    index.add(10, v4);
+
+    std::vector<float> query = {0.0f, 0.0f, 0.0f, 0.0f};
+    
+    // Test N <= k branch (k=4)
+    auto res_all = index.search(query, 4);
+    ASSERT_EQ(res_all.size(), 4);
+    ASSERT_EQ(res_all[0].id, 10);
+    ASSERT_EQ(res_all[1].id, 20);
+    ASSERT_EQ(res_all[2].id, 30);
+    ASSERT_EQ(res_all[3].id, 40);
+
+    // Test N > k heap branch (k=2)
+    auto res_top2 = index.search(query, 2);
+    ASSERT_EQ(res_top2.size(), 2);
+    ASSERT_EQ(res_top2[0].id, 10);
+    ASSERT_EQ(res_top2[1].id, 20);
+}
+
+TEST_CASE(FlatIndexOddDimensionExactRecall) {
+    // Tests odd dimension D=65 with masked remainder load across Scalar, AVX2, and AVX-512
+    const size_t dimension = 65;
+    const size_t num_vectors = 80;
+    const size_t k = 7;
+
+    SyntheticVectorGenerator gen(13579);
+    auto raw_vectors = gen.generate_uniform(num_vectors, dimension, -2.0f, 2.0f);
+    auto query = gen.generate_uniform(1, dimension, -2.0f, 2.0f);
+
+    // Compute ground-truth using 1-to-1 scalar reference
+    std::vector<SearchResult> ground_truth;
+    ground_truth.reserve(num_vectors);
+    for (size_t i = 0; i < num_vectors; ++i) {
+        std::span<const float> target(&raw_vectors[i * dimension], dimension);
+        float dist = l2_squared_scalar(query, target);
+        ground_truth.push_back({static_cast<VectorId>(i + 1), dist});
+    }
+    std::sort(ground_truth.begin(), ground_truth.end());
+
+    const SimdLevel supported = detect_supported_simd();
+    std::vector<SimdLevel> levels_to_test = {SimdLevel::Scalar};
+    if (supported == SimdLevel::AVX2 || supported == SimdLevel::AVX512) {
+        levels_to_test.push_back(SimdLevel::AVX2);
+    }
+    if (supported == SimdLevel::AVX512) {
+        levels_to_test.push_back(SimdLevel::AVX512);
+    }
+
+    for (SimdLevel level : levels_to_test) {
+        FlatIndex index(dimension, MetricType::L2, level);
+        for (size_t i = 0; i < num_vectors; ++i) {
+            index.add(static_cast<VectorId>(i + 1), std::span<const float>(&raw_vectors[i * dimension], dimension));
+        }
+
+        // Test N > k path
+        auto results_topk = index.search(query, k);
+        ASSERT_EQ(results_topk.size(), k);
+        for (size_t r = 0; r < k; ++r) {
+            ASSERT_EQ(results_topk[r].id, ground_truth[r].id);
+            ASSERT_NEAR(results_topk[r].distance, ground_truth[r].distance, 1e-4f);
+        }
+
+        // Test N <= k path
+        auto results_all = index.search(query, num_vectors + 5);
+        ASSERT_EQ(results_all.size(), num_vectors);
+        for (size_t r = 0; r < num_vectors; ++r) {
+            ASSERT_EQ(results_all[r].id, ground_truth[r].id);
+            ASSERT_NEAR(results_all[r].distance, ground_truth[r].distance, 1e-4f);
+        }
+    }
+}
+
 } // namespace hnsw::test
 
 int main() {

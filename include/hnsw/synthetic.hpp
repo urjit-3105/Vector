@@ -89,6 +89,9 @@ public:
     [[nodiscard]] std::vector<float, AlignedAllocator<float, 64>> generate_edge_cases(
         size_t dimension
     ) {
+        if (dimension == 0) {
+            throw std::invalid_argument("Dimension must be strictly positive for edge cases");
+        }
         // Cases:
         // 0: All zeros
         // 1: All ones
