@@ -32,6 +32,7 @@ struct BenchmarkOptions {
     std::string groundtruth_file;
     std::string csv_output_file;
     size_t max_base{0};
+    size_t threads{1};  // Build threads (0 = all hardware threads, 1 = sequential)
     size_t max_queries{0};
     size_t k{10};
     size_t m{16};
@@ -48,6 +49,7 @@ void print_usage(const char* prog) {
               << "  --query <path>           Query vectors (.fvecs)\n"
               << "  --groundtruth <path>     Ground truth nearest neighbor indices (.ivecs)\n"
               << "  --max-base <N>           Limit number of base vectors to load/index (0 = all)\n"
+              << "  --threads <T>            HNSW build threads (default: 1, 0 = all cores; parallel builds are not bit-reproducible)\n"
               << "  --max-queries <Q>        Limit number of queries to evaluate (0 = all)\n"
               << "  --k <K>                  Top-K nearest neighbors to retrieve (default: 10)\n"
               << "  --m <M>                  HNSW outgoing edges M (default: 16)\n"
@@ -75,6 +77,8 @@ BenchmarkOptions parse_args(int argc, char* argv[]) {
             opts.groundtruth_file = argv[++i];
         } else if (arg == "--csv" && i + 1 < argc) {
             opts.csv_output_file = argv[++i];
+        } else if (arg == "--threads" && i + 1 < argc) {
+            opts.threads = static_cast<size_t>(std::stoull(argv[++i]));
         } else if (arg == "--max-base" && i + 1 < argc) {
             opts.max_base = static_cast<size_t>(std::stoull(argv[++i]));
         } else if (arg == "--max-queries" && i + 1 < argc) {
@@ -355,7 +359,11 @@ int main(int argc, char* argv[]) {
         HnswIndex hnsw_index(dimension, MetricType::L2, hnsw_cfg, SimdLevel::Auto);
 
         const auto t_hnsw_b0 = std::chrono::high_resolution_clock::now();
-        hnsw_index.add_batch(ids, base_data);
+        if (opts.threads == 1) {
+            hnsw_index.add_batch(ids, base_data);
+        } else {
+            hnsw_index.add_batch_parallel(ids, base_data, opts.threads);
+        }
         const auto t_hnsw_b1 = std::chrono::high_resolution_clock::now();
 
         const double hnsw_build_ms = std::chrono::duration<double, std::milli>(t_hnsw_b1 - t_hnsw_b0).count();

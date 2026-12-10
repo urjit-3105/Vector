@@ -5,3 +5,5 @@ bin/
 *.obj
 *.a
 .system_generated/
+
+data/

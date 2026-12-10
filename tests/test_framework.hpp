@@ -6,6 +6,7 @@
 #include <functional>
 #include <cmath>
 #include <exception>
+#include <stdexcept>
 
 namespace hnsw::test {
 

@@ -6,8 +6,27 @@
 #include <queue>
 #include <cstring>
 #include <stdexcept>
+#include <array>
+#include <atomic>
+#include <exception>
+#include <mutex>
+#include <thread>
+#include <unordered_set>
 
 namespace hnsw {
+
+// Striped per-node locks used only while add_batch_parallel() is running. Invariant: a thread
+// never holds two node locks at once (stripes are shared, so nesting could self-deadlock).
+struct HnswIndex::BuildLocks {
+    static constexpr size_t kStripes = 1024;
+    struct alignas(64) Stripe {
+        std::mutex mutex;
+    };
+    std::array<Stripe, kStripes> stripes;
+    std::mutex global;  // Guards m_enter_point / m_max_level
+
+    std::mutex& node(NodeId id) noexcept { return stripes[static_cast<size_t>(id) % kStripes].mutex; }
+};
 
 namespace {
 
@@ -114,16 +133,29 @@ NodeId HnswIndex::greedy_search_layer(
     bool changed = true;
     while (changed) {
         changed = false;
-        const auto& neighbors = m_nodes[curr].neighbors[static_cast<size_t>(layer)];
+        const std::vector<NodeId>* neighbors = &m_nodes[curr].neighbors[static_cast<size_t>(layer)];
+        if (m_locks) {
+            // Parallel build: snapshot the list under its lock, then work on the copy.
+            thread_local std::vector<NodeId> snapshot_storage;
+            auto& snapshot = snapshot_storage;
+            {
+                std::lock_guard<std::mutex> guard(m_locks->node(curr));
+                snapshot.assign(neighbors->begin(), neighbors->end());
+            }
+            neighbors = &snapshot;
+        }
         NodeId best_nbr = curr;
         Distance best_dist = curr_dist;
         VectorId best_vec_id = m_nodes[curr].id;
 
-        for (NodeId neighbor : neighbors) {
+        for (NodeId neighbor : *neighbors) {
             prefetch_vector(get_vector_ptr(neighbor), m_dimension);
             const Distance d = compute_node_distance(query, neighbor);
+            if (d > best_dist) {
+                continue;  // Clearly worse; skip the external-id lookup (cache miss)
+            }
             const VectorId neighbor_vec_id = m_nodes[neighbor].id;
-            if (d < best_dist || (d == best_dist && neighbor_vec_id < best_vec_id)) {
+            if (d < best_dist || neighbor_vec_id < best_vec_id) {
                 best_dist = d;
                 best_nbr = neighbor;
                 best_vec_id = neighbor_vec_id;
@@ -160,13 +192,17 @@ std::vector<Candidate> HnswIndex::search_layer(
     std::priority_queue<Candidate, std::vector<Candidate>, MinCandidateCmp> candidates;
     std::priority_queue<Candidate, std::vector<Candidate>, MaxCandidateCmp> nearest;
 
-    std::vector<bool> visited(m_nodes.size(), false);
+    auto& visited = thread_visited_list();
+    visited.reset(m_nodes.size());
+    // Bind the thread_local once: on MinGW every direct use goes through a slow emulated-TLS lookup.
+    thread_local std::vector<NodeId> todo_storage;
+    auto& todo = todo_storage;
 
     const Distance ep_dist = compute_node_distance(query, enter_point);
     const Candidate ep_cand{ep_dist, enter_point, m_nodes[enter_point].id};
     candidates.push(ep_cand);
     nearest.push(ep_cand);
-    visited[enter_point] = true;
+    visited.set(enter_point);
 
     while (!candidates.empty()) {
         const Candidate curr = candidates.top();
@@ -178,24 +214,60 @@ std::vector<Candidate> HnswIndex::search_layer(
             break;
         }
 
+        // Gather unvisited neighbors first so their vectors can be prefetched together
+        // and scored four at a time with the SIMD batch kernel.
         const auto& neighbors = m_nodes[curr.id].neighbors[static_cast<size_t>(layer)];
-        for (NodeId neighbor : neighbors) {
-            if (!visited[neighbor]) {
-                visited[neighbor] = true;
-                prefetch_vector(get_vector_ptr(neighbor), m_dimension);
-
-                const Distance d = compute_node_distance(query, neighbor);
-                const Candidate cand{d, neighbor, m_nodes[neighbor].id};
-
-                if (cand < nearest.top() || nearest.size() < ef) {
-                    candidates.push(cand);
-                    nearest.push(cand);
-
-                    if (nearest.size() > ef) {
-                        nearest.pop();
-                    }
+        todo.clear();
+        const auto gather = [&]() {
+            for (NodeId neighbor : neighbors) {
+                if (!visited.test(neighbor)) {
+                    visited.set(neighbor);
+                    prefetch_vector(get_vector_ptr(neighbor), m_dimension);
+                    todo.push_back(neighbor);
                 }
             }
+        };
+        if (m_locks) {
+            std::lock_guard<std::mutex> guard(m_locks->node(curr.id));
+            gather();
+        } else {
+            gather();
+        }
+
+        const auto consider = [&](NodeId neighbor, Distance d) {
+            // Cheap reject first: avoids touching m_nodes[neighbor] (a cache miss) for the
+            // majority of candidates that are clearly worse than the current worst result.
+            if (nearest.size() >= ef && d > nearest.top().dist) {
+                return;
+            }
+            const Candidate cand{d, neighbor, m_nodes[neighbor].id};
+            if (nearest.size() < ef || cand < nearest.top()) {
+                candidates.push(cand);
+                nearest.push(cand);
+                if (nearest.size() > ef) {
+                    nearest.pop();
+                }
+            }
+        };
+
+        size_t i = 0;
+        float d4[4];
+        for (; i + 4 <= todo.size(); i += 4) {
+            m_batch4_kernel(
+                query,
+                get_vector_ptr(todo[i]),
+                get_vector_ptr(todo[i + 1]),
+                get_vector_ptr(todo[i + 2]),
+                get_vector_ptr(todo[i + 3]),
+                m_dimension,
+                d4
+            );
+            for (size_t j = 0; j < 4; ++j) {
+                consider(todo[i + j], d4[j]);
+            }
+        }
+        for (; i < todo.size(); ++i) {
+            consider(todo[i], compute_node_distance(query, todo[i]));
         }
     }
 
@@ -372,16 +444,31 @@ void HnswIndex::add(VectorId id, std::span<const float> vector) {
         return;
     }
 
-    const float* query_ptr = &m_storage[storage_offset];
-    NodeId curr_ep = m_enter_point;
+    link_node(new_node_id);
+}
+
+void HnswIndex::link_node(NodeId new_node_id) {
+    const int insert_level = m_nodes[new_node_id].level;
+    const float* query_ptr = get_vector_ptr(new_node_id);
+
+    NodeId curr_ep = 0;
+    int max_level = 0;
+    if (m_locks) {
+        std::lock_guard<std::mutex> guard(m_locks->global);
+        curr_ep = m_enter_point;
+        max_level = m_max_level;
+    } else {
+        curr_ep = m_enter_point;
+        max_level = m_max_level;
+    }
 
     // Upper layer greedy routing: from max_level down to insert_level + 1
-    for (int lc = m_max_level; lc > insert_level; --lc) {
+    for (int lc = max_level; lc > insert_level; --lc) {
         curr_ep = greedy_search_layer(query_ptr, curr_ep, lc);
     }
 
     // Insertion layers: from min(max_level, insert_level) down to layer 0
-    for (int lc = std::min(m_max_level, insert_level); lc >= 0; --lc) {
+    for (int lc = std::min(max_level, insert_level); lc >= 0; --lc) {
         auto candidates = search_layer(query_ptr, curr_ep, m_config.ef_construction, lc);
         const size_t m_limit = (lc == 0) ? m_config.max_m0 : m_config.m;
 
@@ -393,16 +480,29 @@ void HnswIndex::add(VectorId id, std::span<const float> vector) {
             m_config.keep_pruned_connections
         );
 
-        m_nodes[new_node_id].neighbors[static_cast<size_t>(lc)] = selected;
+        if (m_locks) {
+            std::lock_guard<std::mutex> guard(m_locks->node(new_node_id));
+            m_nodes[new_node_id].neighbors[static_cast<size_t>(lc)] = selected;
+        } else {
+            m_nodes[new_node_id].neighbors[static_cast<size_t>(lc)] = selected;
+        }
 
-        // Bidirectional edge insertion and degree pruning
+        // Bidirectional edge insertion and degree pruning (one node lock held at a time)
         for (NodeId nbr : selected) {
-            auto& nbr_neighbors = m_nodes[nbr].neighbors[static_cast<size_t>(lc)];
-            if (std::find(nbr_neighbors.begin(), nbr_neighbors.end(), new_node_id) == nbr_neighbors.end()) {
-                nbr_neighbors.push_back(new_node_id);
-                if (nbr_neighbors.size() > m_limit) {
-                    prune_neighbors(nbr, lc, m_limit);
+            const auto add_reverse_edge = [&]() {
+                auto& nbr_neighbors = m_nodes[nbr].neighbors[static_cast<size_t>(lc)];
+                if (std::find(nbr_neighbors.begin(), nbr_neighbors.end(), new_node_id) == nbr_neighbors.end()) {
+                    nbr_neighbors.push_back(new_node_id);
+                    if (nbr_neighbors.size() > m_limit) {
+                        prune_neighbors(nbr, lc, m_limit);
+                    }
                 }
+            };
+            if (m_locks) {
+                std::lock_guard<std::mutex> guard(m_locks->node(nbr));
+                add_reverse_edge();
+            } else {
+                add_reverse_edge();
             }
         }
 
@@ -411,9 +511,143 @@ void HnswIndex::add(VectorId id, std::span<const float> vector) {
         }
     }
 
-    if (insert_level > m_max_level) {
+    if (m_locks) {
+        std::lock_guard<std::mutex> guard(m_locks->global);
+        if (insert_level > m_max_level) {
+            m_max_level = insert_level;
+            m_enter_point = new_node_id;
+        }
+    } else if (insert_level > m_max_level) {
         m_max_level = insert_level;
         m_enter_point = new_node_id;
+    }
+}
+
+void HnswIndex::add_batch_parallel(
+    std::span<const VectorId> ids,
+    std::span<const float> flat_vectors,
+    size_t num_threads
+) {
+    if (flat_vectors.size() != ids.size() * m_dimension) {
+        throw std::invalid_argument("Batch flat vectors buffer size does not match ids.size() * dimension");
+    }
+    if (ids.empty()) {
+        return;
+    }
+
+    // Validate everything up front so a failure leaves the index untouched.
+    std::unordered_set<VectorId> seen;
+    seen.reserve(ids.size());
+    for (size_t i = 0; i < ids.size(); ++i) {
+        if (m_id_to_node.contains(ids[i]) || !seen.insert(ids[i]).second) {
+            throw std::invalid_argument("VectorId already exists in index");
+        }
+    }
+    for (float val : flat_vectors) {
+        if (std::isnan(val) || std::isinf(val)) {
+            throw std::invalid_argument("Vector contains NaN or Infinity values");
+        }
+    }
+
+    if (num_threads == 0) {
+        num_threads = std::max<size_t>(1, std::thread::hardware_concurrency());
+    }
+
+    // Phase 1 (sequential): store every vector and create its node. Levels are drawn here, in
+    // order, from the seeded RNG. The node/storage arrays are never resized afterwards, so
+    // worker threads can hold stable references into them.
+    const size_t first_new = m_nodes.size();
+    const size_t total = first_new + ids.size();
+    reserve(total);
+    m_storage.resize(total * m_stride, 0.0f);
+    for (size_t i = 0; i < ids.size(); ++i) {
+        const auto node_id = static_cast<NodeId>(first_new + i);
+        const int level = generate_random_level();
+        std::memcpy(&m_storage[static_cast<size_t>(node_id) * m_stride],
+                    flat_vectors.data() + i * m_dimension,
+                    m_dimension * sizeof(float));
+        Node node;
+        node.id = ids[i];
+        node.level = level;
+        node.neighbors.resize(static_cast<size_t>(level + 1));
+        node.neighbors[0].reserve(m_config.max_m0 + 1);
+        for (size_t l = 1; l <= static_cast<size_t>(level); ++l) {
+            node.neighbors[l].reserve(m_config.m + 1);
+        }
+        m_nodes.push_back(std::move(node));
+        m_id_to_node.emplace(ids[i], node_id);
+    }
+
+    size_t next_to_link = first_new;
+    if (first_new == 0) {
+        m_enter_point = 0;
+        m_max_level = m_nodes[0].level;
+        next_to_link = 1;
+    }
+
+    // Phase 2: link nodes. The first few hundred go in sequentially so the graph has a sound
+    // backbone before concurrent insertion starts (tiny graphs are very contention-sensitive).
+    constexpr size_t kSequentialPrefix = 256;
+    const size_t seq_end = std::min(total, std::max(next_to_link, kSequentialPrefix));
+    for (; next_to_link < seq_end; ++next_to_link) {
+        link_node(static_cast<NodeId>(next_to_link));
+    }
+    if (next_to_link >= total) {
+        return;
+    }
+
+    if (num_threads == 1) {
+        for (; next_to_link < total; ++next_to_link) {
+            link_node(static_cast<NodeId>(next_to_link));
+        }
+        return;
+    }
+
+    auto locks = std::make_unique<BuildLocks>();
+    struct LockScope {
+        HnswIndex& index;
+        ~LockScope() { index.m_locks = nullptr; }
+    } scope{*this};
+    m_locks = locks.get();
+
+    std::atomic<size_t> next{next_to_link};
+    std::atomic<bool> failed{false};
+    std::exception_ptr first_error;
+    std::mutex error_mutex;
+    constexpr size_t kChunk = 8;
+
+    const auto worker = [&]() {
+        try {
+            while (!failed.load(std::memory_order_relaxed)) {
+                const size_t begin = next.fetch_add(kChunk, std::memory_order_relaxed);
+                if (begin >= total) {
+                    break;
+                }
+                const size_t end = std::min(total, begin + kChunk);
+                for (size_t i = begin; i < end; ++i) {
+                    link_node(static_cast<NodeId>(i));
+                }
+            }
+        } catch (...) {
+            failed.store(true);
+            std::lock_guard<std::mutex> guard(error_mutex);
+            if (!first_error) {
+                first_error = std::current_exception();
+            }
+        }
+    };
+
+    const size_t worker_count = std::min(num_threads, (total - next_to_link + kChunk - 1) / kChunk);
+    std::vector<std::thread> threads;
+    threads.reserve(worker_count);
+    for (size_t t = 0; t < worker_count; ++t) {
+        threads.emplace_back(worker);
+    }
+    for (auto& th : threads) {
+        th.join();
+    }
+    if (first_error) {
+        std::rethrow_exception(first_error);
     }
 }
 

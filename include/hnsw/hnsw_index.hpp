@@ -77,6 +77,11 @@ public:
     // Adds a batch of vectors. flat_vectors size must be ids.size() * dimension.
     void add_batch(std::span<const VectorId> ids, std::span<const float> flat_vectors);
 
+    // Multi-threaded batch insert (num_threads == 0 uses all hardware threads). All inputs are
+    // validated before the index is modified. Graph topology depends on thread timing, so results
+    // are not bit-for-bit reproducible across runs; use add_batch() when determinism is required.
+    void add_batch_parallel(std::span<const VectorId> ids, std::span<const float> flat_vectors, size_t num_threads = 0);
+
     // Performs HNSW Top-K nearest neighbor search with default config ef_search.
     [[nodiscard]] std::vector<SearchResult> search(std::span<const float> query, size_t k) const;
 
@@ -164,6 +169,12 @@ private:
     }
 
     void prune_neighbors(NodeId node, int layer, size_t m_limit);
+
+    // Links an already-stored node (vector + Node record present) into the graph.
+    void link_node(NodeId new_node_id);
+
+    struct BuildLocks;
+    BuildLocks* m_locks{nullptr};  // Non-null only during add_batch_parallel()
 
     size_t m_dimension{0};
     size_t m_stride{0};

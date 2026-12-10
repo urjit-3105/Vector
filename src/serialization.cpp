@@ -1647,13 +1647,14 @@ std::vector<Candidate> MmapHnswIndex::search_layer(
     std::priority_queue<Candidate, std::vector<Candidate>, MinCandidateCmp> candidates;
     std::priority_queue<Candidate, std::vector<Candidate>, MaxCandidateCmp> nearest;
 
-    std::vector<bool> visited(m_count, false);
+    auto& visited = thread_visited_list();
+    visited.reset(m_count);
 
     const Distance ep_dist = compute_node_distance(query, enter_point);
     const Candidate ep_cand{ep_dist, enter_point, m_ids[enter_point]};
     candidates.push(ep_cand);
     nearest.push(ep_cand);
-    visited[enter_point] = true;
+    visited.set(enter_point);
 
     while (!candidates.empty()) {
         const Candidate curr = candidates.top();
@@ -1666,8 +1667,8 @@ std::vector<Candidate> MmapHnswIndex::search_layer(
 
         auto neighbors = node_neighbors(curr.id, layer);
         for (NodeId neighbor : neighbors) {
-            if (!visited[neighbor]) {
-                visited[neighbor] = true;
+            if (!visited.test(neighbor)) {
+                visited.set(neighbor);
                 prefetch_vector(get_vector_ptr(neighbor), m_dimension);
 
                 const Distance d = compute_node_distance(query, neighbor);
@@ -2352,13 +2353,14 @@ std::vector<Candidate> MmapHnswIndexSQ8::search_layer(
     std::priority_queue<Candidate, std::vector<Candidate>, MinCandidateCmp> candidates;
     std::priority_queue<Candidate, std::vector<Candidate>, MaxCandidateCmp> nearest;
 
-    std::vector<bool> visited(m_count, false);
+    auto& visited = thread_visited_list();
+    visited.reset(m_count);
 
     const Distance ep_dist = compute_node_distance(query, enter_point);
     const Candidate ep_cand{ep_dist, enter_point, m_ids[enter_point]};
     candidates.push(ep_cand);
     nearest.push(ep_cand);
-    visited[enter_point] = true;
+    visited.set(enter_point);
 
     while (!candidates.empty()) {
         const Candidate curr = candidates.top();
@@ -2371,8 +2373,8 @@ std::vector<Candidate> MmapHnswIndexSQ8::search_layer(
 
         auto neighbors = node_neighbors(curr.id, layer);
         for (NodeId neighbor : neighbors) {
-            if (!visited[neighbor]) {
-                visited[neighbor] = true;
+            if (!visited.test(neighbor)) {
+                visited.set(neighbor);
                 prefetch_quantized_vector(get_code_ptr(neighbor), m_code_stride);
 
                 const Distance d = compute_node_distance(query, neighbor);

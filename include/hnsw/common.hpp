@@ -11,6 +11,8 @@
 
 #if defined(_WIN32) || defined(_WIN64)
 #include <malloc.h>
+#include <vector>
+#include <algorithm>
 #endif
 
 namespace hnsw {
@@ -120,5 +122,31 @@ public:
     bool operator==(const AlignedAllocator&) const noexcept { return true; }
     bool operator!=(const AlignedAllocator&) const noexcept { return false; }
 };
+
+// Reusable per-thread "visited" set for graph search. Uses an epoch stamp so that
+// starting a new search is O(1) instead of allocating and zeroing one bit per node.
+class VisitedList {
+public:
+    void reset(size_t n) {
+        if (marks_.size() < n) {
+            marks_.resize(std::max(n, marks_.size() * 2), uint16_t{0});
+        }
+        if (++epoch_ == 0) {
+            std::fill(marks_.begin(), marks_.end(), uint16_t{0});
+            epoch_ = 1;
+        }
+    }
+    [[nodiscard]] bool test(size_t i) const noexcept { return marks_[i] == epoch_; }
+    void set(size_t i) noexcept { marks_[i] = epoch_; }
+
+private:
+    std::vector<uint16_t> marks_;
+    uint16_t epoch_{0};
+};
+
+inline VisitedList& thread_visited_list() {
+    thread_local VisitedList list;
+    return list;
+}
 
 } // namespace hnsw

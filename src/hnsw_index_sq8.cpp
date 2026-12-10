@@ -161,16 +161,17 @@ std::vector<Candidate> HnswIndexSQ8::search_layer(
 
     std::priority_queue<Candidate, std::vector<Candidate>, MinCandidateCmp> candidates;
     std::priority_queue<Candidate, std::vector<Candidate>, MaxCandidateCmp> nearest;
-    std::vector<bool> visited(m_nodes.size(), false);
+    auto& visited = thread_visited_list();
+    visited.reset(m_nodes.size());
 
     for (NodeId ep : enter_points) {
         if (static_cast<size_t>(ep) >= m_nodes.size()) {
             throw std::out_of_range("Enter point NodeId out of range");
         }
-        if (visited[ep]) {
+        if (visited.test(ep)) {
             continue;
         }
-        visited[ep] = true;
+        visited.set(ep);
 
         const Distance ep_dist = m_asym_kernel(
             query,
@@ -201,8 +202,8 @@ std::vector<Candidate> HnswIndexSQ8::search_layer(
 
         const auto& neighbors = m_nodes[curr.id].neighbors[static_cast<size_t>(layer)];
         for (NodeId neighbor : neighbors) {
-            if (!visited[neighbor]) {
-                visited[neighbor] = true;
+            if (!visited.test(neighbor)) {
+                visited.set(neighbor);
                 prefetch_quantized_vector(&m_codes[static_cast<size_t>(neighbor) * m_code_stride], m_code_stride);
 
                 const Distance d = m_asym_kernel(

@@ -11,6 +11,8 @@
 #include <cmath>
 #include <filesystem>
 #include <ios>
+#include <new>
+#include <stdexcept>
 
 struct hnsw_index_s {
     enum class Kind { FP32, SQ8 } kind{Kind::FP32};

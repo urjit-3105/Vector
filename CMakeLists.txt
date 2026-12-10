@@ -39,9 +39,11 @@ add_library(hnsw_core STATIC
     src/serialization.cpp
 )
 
+find_package(Threads REQUIRED)
 target_include_directories(hnsw_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
+target_link_libraries(hnsw_core PUBLIC Threads::Threads)
 
 # Shared C-ABI library for Python / Rust / Go FFI bindings
 add_library(hnsw SHARED
@@ -182,3 +184,12 @@ add_executable(demo
 target_link_libraries(demo PRIVATE hnsw)
 target_include_directories(demo PRIVATE include)
 
+
+# Optional head-to-head benchmark against hnswlib (header-only). Enabled only if the sources have
+# been cloned to data/hnswlib (gitignored): git clone --depth 1 https://github.com/nmslib/hnswlib data/hnswlib
+if (EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/data/hnswlib/hnswlib/hnswlib.h AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_executable(bench_vs_hnswlib benchmarks/bench_vs_hnswlib.cpp)
+    target_include_directories(bench_vs_hnswlib PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/data/hnswlib)
+    target_compile_options(bench_vs_hnswlib PRIVATE -march=native)  # let hnswlib use the CPU's best SIMD
+    target_link_libraries(bench_vs_hnswlib PRIVATE hnsw_core)
+endif()

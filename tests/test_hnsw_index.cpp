@@ -8,6 +8,8 @@
 #include <cmath>
 #include <numeric>
 #include <algorithm>
+#include <limits>
+#include <span>
 
 namespace hnsw::test {
 
@@ -825,6 +827,120 @@ TEST_CASE(test_hnsw_add_batch_empty_ids_non_empty_vectors) {
     // When both IDs and vector buffer are empty, add_batch is a valid no-op
     index.add_batch(empty_ids, empty_vectors);
     ASSERT_EQ(index.size(), 0);
+}
+
+namespace {
+
+double measure_recall(const HnswIndex& index, const FlatIndex& flat,
+                      const std::vector<float, AlignedAllocator<float, 64>>& queries,
+                      size_t num_queries, size_t dim, size_t k, size_t ef) {
+    size_t hits = 0;
+    for (size_t q = 0; q < num_queries; ++q) {
+        std::span<const float> query(&queries[q * dim], dim);
+        const auto truth = flat.search(query, k);
+        const auto got = index.search(query, k, ef);
+        std::unordered_set<VectorId> truth_ids;
+        for (const auto& r : truth) truth_ids.insert(r.id);
+        for (const auto& r : got) hits += truth_ids.count(r.id);
+    }
+    return static_cast<double>(hits) / static_cast<double>(num_queries * k);
+}
+
+} // namespace
+
+TEST_CASE(test_hnsw_parallel_build_quality_and_invariants) {
+    const size_t dim = 32;
+    const size_t n = 4000;
+    const size_t num_queries = 100;
+    const size_t k = 10;
+
+    SyntheticVectorGenerator gen(2024);
+    auto data = gen.generate_gaussian_clusters(n, dim, 8, 0.2f);
+    auto queries = gen.generate_gaussian_clusters(num_queries, dim, 8, 0.25f);
+
+    std::vector<VectorId> ids(n);
+    std::iota(ids.begin(), ids.end(), VectorId{1000});
+
+    FlatIndex flat(dim, MetricType::L2);
+    flat.add_batch(ids, data);
+
+    HnswIndex seq(dim, MetricType::L2);
+    seq.add_batch(ids, data);
+
+    HnswIndex par(dim, MetricType::L2);
+    par.add_batch_parallel(ids, data, 4);
+
+    ASSERT_EQ(par.size(), n);
+    ASSERT_TRUE(par.contains(1000));
+    ASSERT_TRUE(par.contains(static_cast<VectorId>(1000 + n - 1)));
+
+    // Structural invariants: degree limits, no self loops, no duplicate edges, valid ids
+    for (NodeId node = 0; node < par.size(); ++node) {
+        for (int lc = 0; lc <= par.node_level(node); ++lc) {
+            const auto& nbrs = par.node_neighbors(node, lc);
+            const size_t limit = (lc == 0) ? par.config().max_m0 : par.config().m;
+            ASSERT_TRUE(nbrs.size() <= limit);
+            std::unordered_set<NodeId> unique(nbrs.begin(), nbrs.end());
+            ASSERT_EQ(unique.size(), nbrs.size());
+            for (NodeId nb : nbrs) {
+                ASSERT_TRUE(nb != node);
+                ASSERT_TRUE(nb < par.size());
+                ASSERT_TRUE(par.node_level(nb) >= lc);
+            }
+        }
+    }
+
+    // Every stored vector must find itself as nearest neighbor (graph is connected enough)
+    size_t self_found = 0;
+    for (size_t i = 0; i < n; i += 20) {
+        const auto res = par.search(std::span<const float>(&data[i * dim], dim), 1, 64);
+        if (!res.empty() && res[0].id == ids[i]) ++self_found;
+    }
+    ASSERT_TRUE(self_found >= (n / 20) * 99 / 100);
+
+    // Recall must be in the same league as the sequential build
+    const double recall_seq = measure_recall(seq, flat, queries, num_queries, dim, k, 64);
+    const double recall_par = measure_recall(par, flat, queries, num_queries, dim, k, 64);
+    ASSERT_TRUE(recall_par >= 0.75);  // sanity floor; this clustered set is hard (sequential scores ~0.85 at ef=64)
+    ASSERT_TRUE(recall_par >= recall_seq - 0.05);
+}
+
+TEST_CASE(test_hnsw_parallel_build_incremental_and_errors) {
+    const size_t dim = 16;
+    SyntheticVectorGenerator gen(7);
+    auto data = gen.generate_uniform(600, dim);
+    std::vector<VectorId> ids(600);
+    std::iota(ids.begin(), ids.end(), VectorId{1});
+
+    HnswIndex index(dim, MetricType::L2);
+    // Append in two parallel batches to an index that already has content
+    index.add_batch_parallel(std::span<const VectorId>(ids.data(), 300),
+                             std::span<const float>(data.data(), 300 * dim), 3);
+    ASSERT_EQ(index.size(), 300);
+    index.add_batch_parallel(std::span<const VectorId>(ids.data() + 300, 300),
+                             std::span<const float>(data.data() + 300 * dim, 300 * dim), 3);
+    ASSERT_EQ(index.size(), 600);
+
+    const auto res = index.search(std::span<const float>(&data[450 * dim], dim), 1, 64);
+    ASSERT_EQ(res.size(), 1);
+    ASSERT_EQ(res[0].id, ids[450]);
+
+    // Duplicate id (against existing and within batch) and NaN must throw and leave index unchanged
+    std::vector<float> one(dim, 0.5f);
+    std::vector<VectorId> dup_existing = {5};
+    ASSERT_THROW(index.add_batch_parallel(dup_existing, one, 2), std::invalid_argument);
+    std::vector<VectorId> dup_within = {9001, 9001};
+    std::vector<float> two(2 * dim, 0.5f);
+    ASSERT_THROW(index.add_batch_parallel(dup_within, two, 2), std::invalid_argument);
+    std::vector<float> bad(dim, 0.5f);
+    bad[3] = std::numeric_limits<float>::quiet_NaN();
+    std::vector<VectorId> bad_id = {9002};
+    ASSERT_THROW(index.add_batch_parallel(bad_id, bad, 2), std::invalid_argument);
+    ASSERT_EQ(index.size(), 600);
+
+    // Sequential add still works after a parallel build (lock state fully torn down)
+    index.add(7777, one);
+    ASSERT_EQ(index.size(), 601);
 }
 
 } // namespace hnsw::test
