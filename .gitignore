@@ -7,3 +7,9 @@ bin/
 .system_generated/
 
 data/
+
+# Local-only tooling / drafts (kept off GitHub)
+CLAUDE.md
+.agents/
+.gemini/
+docs/LINKEDIN_POST.md
